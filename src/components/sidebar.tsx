@@ -25,6 +25,7 @@ interface SidebarProps {
   threadStates: Record<string, ThreadLoadState>;
   onSelectThread: (thread: AmpThread) => void;
   onPrefetchThread?: (thread: AmpThread) => void;
+  onOpenThread: (value: string) => void;
   onTogglePin: (threadId: string) => void;
   onNewChat: () => void;
   onRefresh: () => void;
@@ -64,12 +65,14 @@ export function Sidebar({
   threadStates,
   onSelectThread,
   onPrefetchThread,
+  onOpenThread,
   onTogglePin,
   onNewChat,
   onRefresh,
   onClose,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
+  const [threadLookup, setThreadLookup] = useState("");
   const [filter, setFilter] = useState<FilterMode>("all");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
@@ -177,6 +180,31 @@ export function Sidebar({
             className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-charcoal-300"
           />
         </label>
+
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            const value = threadLookup.trim();
+            if (!value) return;
+            onOpenThread(value);
+            setThreadLookup("");
+          }}
+          className="flex items-center gap-2 rounded-xl border border-cream-300 bg-cream-100 px-3 py-2 text-sm text-charcoal-500 transition-colors focus-within:border-warm-accent/60"
+        >
+          <MessageSquare size={14} className="text-charcoal-300" />
+          <input
+            value={threadLookup}
+            onChange={(event) => setThreadLookup(event.target.value)}
+            placeholder="Open thread ID or URL"
+            className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-charcoal-300"
+          />
+          <button
+            type="submit"
+            className="rounded-md px-2 py-1 text-xs font-medium text-warm-accent transition-colors hover:bg-cream-200"
+          >
+            Open
+          </button>
+        </form>
 
         <div className="grid grid-cols-3 gap-1 rounded-xl border border-cream-300 bg-cream-100 p-1">
           <FilterButton active={filter === "all"} onClick={() => setFilter("all")} label="All" count={counts.all} />

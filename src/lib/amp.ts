@@ -1,4 +1,5 @@
 import { ChildProcess, execFile, spawn, spawnSync } from "child_process";
+import * as fs from "fs";
 import * as path from "path";
 import {
   AmpThread,
@@ -12,7 +13,7 @@ import {
 import { cacheStats, clearCache as clearPersistentCache, deleteCache, getCache, setCache } from "./cache";
 
 const AMP_CMD = process.env.AMP_CMD || "amp";
-const FALLBACK_WINDOWS_LAUNCH_CWD = "/mnt/c/Users/ahmed";
+const FALLBACK_WINDOWS_LAUNCH_CWD = process.env.AMP_GUI_WINDOWS_LAUNCH_CWD || "/mnt/c/Users";
 
 export interface StreamChatRequest extends ChatOptions {
   prompt: string;
@@ -22,7 +23,8 @@ export interface StreamChatRequest extends ChatOptions {
 
 export function getAmpPath(): string {
   try {
-    const result = spawnSync("which", [AMP_CMD], { encoding: "utf8" });
+    const locator = process.platform === "win32" ? "where" : "which";
+    const result = spawnSync(locator, [AMP_CMD], { encoding: "utf8" });
     return result.stdout.trim();
   } catch {
     return "";
@@ -36,11 +38,13 @@ export function isWindowsAmpFromWsl(): boolean {
 }
 
 function windowsLaunchCwd(): string {
+  if (process.platform === "win32") return process.env.USERPROFILE || process.cwd();
   return FALLBACK_WINDOWS_LAUNCH_CWD;
 }
 
 function normalizeWorkspacePath(cwd: string): string {
   const raw = (cwd || process.cwd()).trim();
+  if (process.platform === "win32") return path.win32.resolve(raw);
   const absolute = raw.startsWith("/") ? raw : `${process.cwd()}/${raw}`;
   return path.posix.normalize(absolute);
 }
@@ -65,6 +69,12 @@ function quoteCmdArg(arg: string): string {
   return `"${arg.replace(/(["^&|<>%])/g, "^$1")}"`;
 }
 
+function windowsAmpCommand(args: string[]): string {
+  const executable = quoteCmdArg(AMP_CMD);
+  const ampArgs = args.map(quoteCmdArg).join(" ");
+  return ampArgs ? `${executable} ${ampArgs}` : executable;
+}
+
 function quotePushdPath(winPath: string, _needsQuotes: boolean, _isWslUnc: boolean): string {
   // WSL -> Windows interop passes cmd.exe arguments without a normal shell quoting layer.
   // In this mode quoted paths produced "volume label syntax" failures in testing, while
@@ -73,6 +83,14 @@ function quotePushdPath(winPath: string, _needsQuotes: boolean, _isWslUnc: boole
 }
 
 function ampInvocation(args: string[], cwd?: string): { command: string; args: string[]; cwd?: string } {
+  if (process.platform === "win32") {
+    return {
+      command: "cmd.exe",
+      args: ["/d", "/s", "/c", windowsAmpCommand(args)],
+      cwd: cwd || windowsLaunchCwd(),
+    };
+  }
+
   if (!isWindowsAmpFromWsl()) {
     return { command: AMP_CMD, args, cwd };
   }
@@ -285,7 +303,7 @@ export async function listThreads(options: { force?: boolean } = {}): Promise<Am
   if (!options.force && listInflight) return listInflight;
 
   listInflight = (async () => {
-    const stdout = await runAmpToString(["threads", "list", "--json", "--include-archived"], windowsLaunchCwd());
+    const stdout = await runAmpToString(["threads", "list", "--json", "--include-archived"]);
     const rawThreads = parseJson<any[]>(stdout);
     const threads = rawThreads.map(normalizeThread).filter((thread) => Boolean(thread.id));
     listCache = { data: threads, expiresAt: Date.now() + THREAD_LIST_TTL_MS };
@@ -325,7 +343,7 @@ export async function exportThread(
   if (!options.force && inflight) return inflight;
 
   const promise = (async () => {
-    const stdout = await runAmpToString(["threads", "export", threadId], windowsLaunchCwd());
+    const stdout = await runAmpToString(["threads", "export", threadId]);
     const raw = parseJson<any>(stdout);
     const exported: ExportedThread = {
       thread: normalizeThread(raw),
@@ -371,7 +389,7 @@ export function ampDiagnostics() {
   let versionError: string | undefined;
 
   try {
-    const invocation = ampInvocation(["--version"], windowsLaunchCwd());
+    const invocation = ampInvocation(["--version"]);
     const result = spawnSync(invocation.command, invocation.args, {
       cwd: invocation.cwd,
       encoding: "utf8",
@@ -403,8 +421,13 @@ export function ampDiagnostics() {
 
 export function validateCwd(cwd: string): string {
   const resolved = normalizeWorkspacePath(cwd);
-  const dirCheck = spawnSync("test", ["-d", resolved], { stdio: "ignore" });
-  if (dirCheck.status !== 0) throw new Error(`Workspace path is not a directory: ${resolved}`);
+  try {
+    if (!fs.statSync(resolved).isDirectory()) {
+      throw new Error(`Workspace path is not a directory: ${resolved}`);
+    }
+  } catch {
+    throw new Error(`Workspace path is not a directory: ${resolved}`);
+  }
 
   if (isWindowsAmpFromWsl()) {
     const target = toWindowsPath(resolved);

@@ -21,7 +21,7 @@ import { buildRecentWorkspaces } from "@/lib/workspace";
 import { AnimatePresence, motion } from "framer-motion";
 
 const DEFAULT_OPTIONS: ChatOptions = {
-  cwd: "/home/ahmed/projects/amp-gui",
+  cwd: "",
   mode: "smart",
   allowAll: false,
   useIde: true,
@@ -36,6 +36,11 @@ type ThreadPayload = {
 type CachedThreadPayload = {
   data: ThreadPayload;
   fetchedAt: number;
+};
+
+type ActiveRun = {
+  id: string;
+  initialThreadId: string | null;
 };
 
 const THREAD_CACHE_MAX_AGE_MS = 2 * 60 * 1000;
@@ -62,6 +67,7 @@ export default function Home() {
   const prefetchedThreadIdsRef = useRef<Set<string>>(new Set());
   const activeThreadIdRef = useRef<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const activeRunRef = useRef<ActiveRun | null>(null);
   const stopRequestedRef = useRef(false);
   const stateTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -243,6 +249,10 @@ export default function Home() {
   const recentWorkspaces = useMemo(() => buildRecentWorkspaces(threads, options.cwd), [threads, options.cwd]);
 
   const handleNewChat = () => {
+    if (isStreaming) {
+      setError("Wait for the active Amp run to finish, or stop it before switching conversations.");
+      return;
+    }
     activeThreadIdRef.current = null;
     setActiveThreadId(null);
     setMessages([]);
@@ -254,6 +264,11 @@ export default function Home() {
   };
 
   const handleSelectThread = async (thread: AmpThread) => {
+    if (isStreaming) {
+      setError("Wait for the active Amp run to finish, or stop it before switching conversations.");
+      return;
+    }
+
     activeThreadIdRef.current = thread.id;
     setActiveThreadId(thread.id);
     setStreamingContent("");
@@ -286,6 +301,60 @@ export default function Home() {
       console.error("Failed to load thread:", e);
       setError(e.message || "Failed to load conversation history");
       setThreadState(thread.id, "error", 2500);
+      setHistoryStatus("idle");
+    }
+  };
+
+  const handleOpenThread = async (value: string) => {
+    if (isStreaming) {
+      setError("Wait for the active Amp run to finish, or stop it before opening another conversation.");
+      return;
+    }
+
+    const threadId = extractThreadId(value);
+    if (!threadId) {
+      setError("Enter a valid Amp thread id or ampcode.com thread URL.");
+      return;
+    }
+
+    const existing = threads.find((thread) => thread.id === threadId);
+    if (existing) {
+      await handleSelectThread(existing);
+      return;
+    }
+
+    const placeholder: AmpThread = {
+      id: threadId,
+      title: threadId,
+      updated: new Date().toISOString(),
+      lastUpdated: new Date().toISOString(),
+      visibility: "private",
+      messageCount: 0,
+    };
+
+    activeThreadIdRef.current = threadId;
+    setActiveThreadId(threadId);
+    setMessages([]);
+    setStreamingContent("");
+    setActivity([]);
+    setRunSummary({ sessionId: threadId });
+    setError(null);
+    setThreadState(threadId, "loading");
+    setHistoryStatus("loading");
+
+    try {
+      const data = await getThreadData(placeholder);
+      if (activeThreadIdRef.current !== threadId) return;
+      const thread = data.thread ? { ...data.thread, id: data.thread.id || threadId } : placeholder;
+      setThreads((prev) => (prev.some((item) => item.id === thread.id) ? prev : [thread, ...prev]));
+      applyThreadPayload({ ...data, thread });
+      setThreadState(threadId, "cached", 1600);
+      setHistoryStatus("idle");
+    } catch (e: any) {
+      if (activeThreadIdRef.current !== threadId) return;
+      console.error("Failed to open thread:", e);
+      setError(e.message || "Failed to open Amp thread");
+      setThreadState(threadId, "error", 2500);
       setHistoryStatus("idle");
     }
   };
@@ -378,6 +447,10 @@ export default function Home() {
     if (!prompt.trim() && images.length === 0) return;
     if (isStreaming) return;
 
+    const runId = crypto.randomUUID();
+    const initialThreadId = activeThreadId;
+    activeRunRef.current = { id: runId, initialThreadId };
+
     setError(null);
     setIsStreaming(true);
     setStreamingContent("");
@@ -463,7 +536,7 @@ export default function Home() {
         setThreadState(completedThreadId, "idle");
       }
 
-      shouldRefreshThreads = Boolean(streamState.newThreadId && streamState.newThreadId !== activeThreadId);
+      shouldRefreshThreads = Boolean(streamState.newThreadId && streamState.newThreadId !== initialThreadId);
     } catch (e: any) {
       const aborted = e?.name === "AbortError" || controller.signal.aborted || stopRequestedRef.current;
       if (aborted) {
@@ -492,7 +565,8 @@ export default function Home() {
         ]);
       }
     } finally {
-      if (streamState.assistantContent) {
+      const isCurrentRun = activeRunRef.current?.id === runId;
+      if (isCurrentRun && streamState.assistantContent) {
         const assistantMsg: ChatMessage = {
           id: crypto.randomUUID(),
           role: "assistant",
@@ -503,10 +577,13 @@ export default function Home() {
         setMessages((prev) => [...prev, assistantMsg]);
       }
 
-      setIsStreaming(false);
-      setStreamingContent("");
-      abortControllerRef.current = null;
-      stopRequestedRef.current = false;
+      if (isCurrentRun) {
+        setIsStreaming(false);
+        setStreamingContent("");
+        abortControllerRef.current = null;
+        activeRunRef.current = null;
+        stopRequestedRef.current = false;
+      }
     }
 
     if (shouldRefreshThreads) {
@@ -533,6 +610,7 @@ export default function Home() {
               threadStates={threadLoadStates}
               onSelectThread={handleSelectThread}
               onPrefetchThread={prefetchThread}
+              onOpenThread={(value) => void handleOpenThread(value)}
               onTogglePin={togglePin}
               onNewChat={handleNewChat}
               onRefresh={() => void fetchThreads(true)}
@@ -603,6 +681,11 @@ function normalizeStreamUsage(
     cacheReadInputTokens: usage.cache_read_input_tokens,
     cacheCreationInputTokens: usage.cache_creation_input_tokens,
   };
+}
+
+function extractThreadId(value: string): string | null {
+  const match = value.trim().match(/(?:^|\/|@)(T-[A-Za-z0-9-]+)/);
+  return match?.[1] || null;
 }
 
 function activityFromEvent(event: StreamEvent): AgentActivity[] {

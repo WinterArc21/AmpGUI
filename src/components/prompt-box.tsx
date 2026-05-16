@@ -207,7 +207,7 @@ export function PromptBox({
               disabled={isStreaming}
               list={WORKSPACE_DATALIST_ID}
               className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-charcoal-700 outline-none disabled:opacity-60"
-              placeholder="/home/ahmed/projects/my-repo"
+              placeholder="Leave blank for launch folder, or enter C:\\code\\repo / /home/me/repo"
             />
             <datalist id={WORKSPACE_DATALIST_ID}>
               {recentWorkspaces.map((workspace) => (
